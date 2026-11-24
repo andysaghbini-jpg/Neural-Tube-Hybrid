@@ -1,0 +1,10 @@
+build/
+.cache/
+compile_commands.json
+
+training/.venv/
+__pycache__/
+*.py[cod]
+
+.vscode/
+.DS_Store
