@@ -6,6 +6,22 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Required so static libs (RTNeural, BinaryData) link into shared .vst3 on Linux
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# Skip auto-copying into system folders on CI or Windows (avoids permission errors)
+if(WIN32 OR DEFINED ENV{CI})
+    set(SHOULD_COPY_PLUGIN FALSE)
+else()
+    set(SHOULD_COPY_PLUGIN TRUE)
+endif()
+
+# Gate AU format strictly to macOS
+set(PLUGIN_FORMATS VST3 Standalone)
+if(APPLE)
+    list(APPEND PLUGIN_FORMATS AU)
+endif()
+
 # Configure RTNeural to use XSIMD (ARM NEON on Apple Silicon / SSE-AVX on x86)
 set(RTNEURAL_XSIMD ON CACHE BOOL "Use XSIMD backend" FORCE)
 set(RTNEURAL_EIGEN OFF CACHE BOOL "Disable Eigen backend" FORCE)
@@ -33,6 +49,8 @@ juce_add_plugin(NeuralTubePlugin
     PLUGIN_CODE NTub
     FORMATS AU VST3 Standalone
     PRODUCT_NAME "NeuralTube Hybrid"
+    COPY_PLUGIN_AFTER_BUILD ${SHOULD_COPY_PLUGIN}
+    FORMATS ${PLUGIN_FORMATS}
 )
 
 target_sources(NeuralTubePlugin PRIVATE

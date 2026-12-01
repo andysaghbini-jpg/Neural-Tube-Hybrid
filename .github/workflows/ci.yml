@@ -9,8 +9,10 @@ on:
 jobs:
   build-and-validate:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ macos-15, ubuntu-latest ]
+        # Uncomment macos-15 when you make the repo Public
+        os: [ ubuntu-latest, windows-latest ] # , macos-15
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -19,13 +21,14 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Linux audio dependencies (Ubuntu only)
+      - name: Install Linux audio & virtual display dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libfreetype6-dev libx11-dev \
             libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
-            libxrandr-dev libxrender-dev libwebkit2gtk-4.1-dev libglu1-mesa-dev
+            libxrandr-dev libxrender-dev libwebkit2gtk-4.1-dev libglu1-mesa-dev \
+            xvfb
 
       - name: Configure & Build (Release + Tests)
         run: |
@@ -33,18 +36,29 @@ jobs:
           cmake --build build --config Release --parallel
 
       - name: Run Headless DSP & Parity Unit Tests (Catch2)
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=ignore
 
-      - name: Download & Run pluginval (Strictness Level 10)
+      - name: Validate VST3 on Linux (pluginval Level 10)
+        if: runner.os == 'Linux'
         run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip -o pluginval.zip
-            unzip -q pluginval.zip
-            ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 \
-              --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
-          else
-            curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip -o pluginval.zip
-            unzip -q pluginval.zip
-            ./pluginval --strictness-level 10 \
-              --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
-          fi
+          curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip -o pluginval.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 \
+            --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+
+      - name: Validate VST3 on Windows (pluginval Level 10)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile "pluginval.zip"
+          Expand-Archive -Path "pluginval.zip" -DestinationPath "." -Force
+          .\pluginval.exe --strictness-level 10 `
+            --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+
+      - name: Validate VST3 on macOS (pluginval Level 10)
+        if: runner.os == 'macOS'
+        run: |
+          curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip -o pluginval.zip
+          unzip -q pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 \
+            --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
