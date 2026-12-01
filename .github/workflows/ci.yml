@@ -11,8 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Uncomment macos-15 when you make the repo Public
-        os: [ ubuntu-latest, windows-latest ] # , macos-15
+        os: [ ubuntu-latest, windows-latest, macos-15 ]
     runs-on: ${{ matrix.os }}
 
     steps:
