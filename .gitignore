@@ -7,4 +7,4 @@ __pycache__/
 *.py[cod]
 
 .vscode/
-.DS_Store
+.DS_Storecompile_commands.json

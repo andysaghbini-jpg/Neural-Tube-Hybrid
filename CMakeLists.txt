@@ -99,7 +99,7 @@ target_link_libraries(NeuralTubePlugin
 # Headless Catch2 Unit Tests
 include(CTest)
 if(BUILD_TESTING)
-    file(GLOB TEST_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp")
+    file(GLOB TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp")
     if(TEST_SOURCES)
         add_subdirectory(external/Catch2)
         add_executable(NeuralTubeTests ${TEST_SOURCES})
@@ -107,7 +107,19 @@ if(BUILD_TESTING)
             NeuralTubeDSP
             Catch2::Catch2WithMain
         )
+        target_compile_definitions(NeuralTubeTests PRIVATE
+            PROJECT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        )
         include(Catch)
         catch_discover_tests(NeuralTubeTests)
     endif()
+endif()
+
+# headless Real-Time Latency Benchmark (run with --preset release!)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/bench_inference.cpp")
+    add_executable(NeuralTubeBench benchmarks/bench_inference.cpp)
+    target_link_libraries(NeuralTubeBench PRIVATE NeuralTubeDSP)
+    target_compile_definitions(NeuralTubeBench PRIVATE
+        PROJECT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
 endif()

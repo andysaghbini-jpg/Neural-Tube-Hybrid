@@ -49,6 +49,10 @@ public:
         const float dcBlocked = wet - dcInPrev_ + dcCoeffR_ * dcOutPrev_;
         dcInPrev_ = wet;
         dcOutPrev_ = dcBlocked;
+
+        const float delayedDry = 0.5f * (x + dryPrev_);
+        dryPrev_ = x;
+        return (1.0f - mix_) * delayedDry + mix_ * dcBlocked;
     }
 
     void processBlock(float* buffer, int numSamples) noexcept {
