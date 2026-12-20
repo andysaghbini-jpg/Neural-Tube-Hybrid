@@ -18,7 +18,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "Neural Audio Engine"; }
+    const juce::String getName() const override { return "NeuralTube Hybrid"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -27,7 +27,7 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    const juce::String getProgramName(int) override { return "Default"; }
     void changeProgramName(int, const juce::String&) override {}
 
     void getStateInformation(juce::MemoryBlock& destData) override;
@@ -38,13 +38,17 @@ public:
     dsp::rt::LockFreeSPSCQueue<float, 256> outputMeterQueue;
     dsp::rt::LockFreeSPSCQueue<float, 2048> scopeQueue;
 
+    std::atomic<double> reportedSampleRate{ 48000.0 };
+    std::atomic<int> reportedBlockSize{ 128 };
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void loadEmbeddedAssets();
 
-    std::atomic<float>* driveAtomic_ = nullptr;
-    std::atomic<float>* mixAtomic_   = nullptr;
-    std::atomic<float>* cabAtomic_   = nullptr;
+    std::atomic<float>* driveAtomic_  = nullptr;
+    std::atomic<float>* mixAtomic_    = nullptr;
+    std::atomic<float>* cabAtomic_    = nullptr;
+    std::atomic<float>* activeAtomic_ = nullptr;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> driveSmoother_;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoother_;

@@ -12,21 +12,25 @@ NeuralTubeProcessor::NeuralTubeProcessor()
           .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "PARAMETERS", createParameterLayout())
 {
-    driveAtomic_ = apvts.getRawParameterValue("drive");
-    mixAtomic_   = apvts.getRawParameterValue("mix");
-    cabAtomic_   = apvts.getRawParameterValue("cab");
+    driveAtomic_  = apvts.getRawParameterValue("drive");
+    mixAtomic_    = apvts.getRawParameterValue("mix");
+    cabAtomic_    = apvts.getRawParameterValue("cab");
+    activeAtomic_ = apvts.getRawParameterValue("active");
 
     loadEmbeddedAssets();
+    setLatencySamples(engine_.getLatencySamples());
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout NeuralTubeProcessor::createParameterLayout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "drive", 1 }, "Tube Drive", 0.0f, 1.0f, 0.5f));
+        juce::ParameterID{ "drive", 1 }, "Neural Drive", 0.0f, 1.0f, 0.50f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "mix", 1 }, "Dry/Wet Mix", 0.0f, 1.0f, 1.0f));
+        juce::ParameterID{ "mix", 1 }, "Dry/Wet Mix", 0.0f, 1.0f, 1.00f));
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "cab", 1 }, "Cabinet IR", true));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "active", 1 }, "Engine Active", true));
     return { params.begin(), params.end() };
 }
 
@@ -68,11 +72,16 @@ bool NeuralTubeProcessor::isBusesLayoutSupported(const BusesLayout& layouts) con
     return mainIn == mainOut;
 }
 
-void NeuralTubeProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/) {
+void NeuralTubeProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    reportedSampleRate.store(sampleRate, std::memory_order_relaxed);
+    reportedBlockSize.store(samplesPerBlock, std::memory_order_relaxed);
+
     driveSmoother_.reset(sampleRate, 0.015);
     mixSmoother_.reset(sampleRate, 0.015);
     driveSmoother_.setCurrentAndTargetValue(driveAtomic_->load(std::memory_order_relaxed));
-    mixSmoother_.setCurrentAndTargetValue(mixAtomic_->load(std::memory_order_relaxed));
+
+    const bool isActive = activeAtomic_->load(std::memory_order_relaxed) >= 0.5f;
+    mixSmoother_.setCurrentAndTargetValue(isActive ? mixAtomic_->load(std::memory_order_relaxed) : 0.0f);
 
     engine_.prepare(sampleRate, cabinetIR_);
     setLatencySamples(engine_.getLatencySamples());
@@ -85,9 +94,13 @@ void NeuralTubeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     const int numChannels = std::min(buffer.getNumChannels(), 2);
     if (numSamples == 0 || numChannels == 0) return;
 
-    driveSmoother_.setTargetValue(driveAtomic_->load(std::memory_order_relaxed));
-    mixSmoother_.setTargetValue(mixAtomic_->load(std::memory_order_relaxed));
+    reportedBlockSize.store(numSamples, std::memory_order_relaxed);
+
+    const bool isActive   = activeAtomic_->load(std::memory_order_relaxed) >= 0.5f;
     const bool cabEnabled = cabAtomic_->load(std::memory_order_relaxed) >= 0.5f;
+
+    driveSmoother_.setTargetValue(driveAtomic_->load(std::memory_order_relaxed));
+    mixSmoother_.setTargetValue(isActive ? mixAtomic_->load(std::memory_order_relaxed) : 0.0f);
 
     float blockPeak = 0.0f;
 
