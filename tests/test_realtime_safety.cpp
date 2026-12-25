@@ -4,10 +4,13 @@
 #include "TubeStageADAA.h"
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <new>
+#include <string>
 #include <vector>
 
 // Portable thread-local heap-allocation counter (active in Debug/Release;
@@ -95,7 +98,7 @@ TEST_CASE("HybridNeuralEngine maintains exact 128-sample PDC latency and survive
     const int expectedLatency = engine.getLatencySamples();
     REQUIRE(expectedLatency == 128);
 
-    // 1. Dry impulse must appear at exact index == getLatencySamples()
+    // dry impulse must appear at exact index == getLatencySamples()
     int peakIndex = -1;
     for (int n = 0; n < 300; ++n) {
         const float x = (n == 0) ? 1.0f : 0.0f;
@@ -106,7 +109,7 @@ TEST_CASE("HybridNeuralEngine maintains exact 128-sample PDC latency and survive
     }
     REQUIRE(peakIndex == expectedLatency);
 
-    // 2. Inject NaN and +/-Inf and verify output stays finite
+    // inject NaN and +/-Inf and verify output stays finite
     const float badInputs[] = {
         std::numeric_limits<float>::quiet_NaN(),
         std::numeric_limits<float>::infinity(),
@@ -134,4 +137,96 @@ TEST_CASE("TubeStageADAA is numerically stable at silence and extreme overdrive"
         const float y = adaa.processSample(x);
         REQUIRE(std::isfinite(y));
     }
+}
+
+namespace {
+
+std::vector<float> readMonoFloatWavForRtTest(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    REQUIRE(file.is_open());
+    file.seekg(12);
+    while (file.good()) {
+        char id[4]{};
+        std::uint32_t size = 0;
+        file.read(id, 4);
+        file.read(reinterpret_cast<char*>(&size), sizeof(size));
+        if (!file.good()) break;
+        if (std::memcmp(id, "data", 4) == 0) {
+            std::vector<float> samples(size / sizeof(float));
+            file.read(reinterpret_cast<char*>(samples.data()),
+                      static_cast<std::streamsize>(samples.size() * sizeof(float)));
+            return samples;
+        }
+        file.seekg(static_cast<std::streamoff>(size + (size & 1U)), std::ios::cur);
+    }
+    FAIL("WAV missing data chunk: " << path);
+    return {};
+}
+
+} // namespace
+
+TEST_CASE("Cabinet IR preserves matched midrange volume and engine never overloads 0 dBFS", "[dsp][gain]") {
+    const std::string root = PROJECT_SOURCE_DIR;
+    std::ifstream jsonFile(root + "/assets/weights/tube_gru_h16.json");
+    REQUIRE(jsonFile.is_open());
+    const nlohmann::json weights = nlohmann::json::parse(jsonFile);
+    const std::vector<float> cabIR = readMonoFloatWavForRtTest(root + "/assets/irs/cab_4x12_48k.wav");
+    REQUIRE(cabIR.size() == 1920);
+
+    dsp::HybridNeuralEngine engine;
+    engine.loadPyTorchWeights(weights);
+    engine.prepare(48000.0, cabIR);
+
+    constexpr double kFs = 48000.0;
+    constexpr int kTotalSamples = 16000;
+    constexpr int kMeasureStart = 8000;
+
+    // midrange tones with CAB 4x12 ON must stay within +/-4.5 dB of CAB OFF (no weak-volume collapse)
+    for (float freq : { 220.0f, 440.0f, 1000.0f, 2200.0f }) {
+        auto measureRms = [&](bool cabOn) {
+            engine.reset();
+            double sumSq = 0.0;
+            for (int n = 0; n < kTotalSamples; ++n) {
+                const float x = 0.30f * std::sin(2.0f * 3.14159265f * freq * static_cast<float>(n) / static_cast<float>(kFs));
+                const float y = engine.processSample(0, x, 0.50f, 1.0f, cabOn);
+                if (n >= kMeasureStart) sumSq += static_cast<double>(y) * static_cast<double>(y);
+            }
+            return std::sqrt(sumSq / static_cast<double>(kTotalSamples - kMeasureStart));
+        };
+
+        const double rmsOff = measureRms(false);
+        const double rmsOn  = measureRms(true);
+        const double diffDb = 20.0 * std::log10(std::max(rmsOn, 1e-12) / std::max(rmsOff, 1e-12));
+        INFO("Freq " << freq << " Hz | rmsOff=" << rmsOff << " | rmsOn=" << rmsOn << " | diff=" << diffDb << " dB");
+        REQUIRE(diffDb > -4.5);
+        REQUIRE(diffDb < 4.5);
+    }
+
+    // output ceiling prevents digital overload even under hot +6 dBFS inputs
+    for (float drive : { 0.0f, 0.5f, 1.0f }) {
+        for (bool cabOn : { false, true }) {
+            for (float freq : { 110.0f, 440.0f, 2200.0f }) {
+                engine.reset();
+                float peak = 0.0f;
+                for (int n = 0; n < 8000; ++n) {
+                    const float x = 2.0f * std::sin(2.0f * 3.14159265f * freq * static_cast<float>(n) / static_cast<float>(kFs));
+                    const float y = engine.processSample(0, x, drive, 1.0f, cabOn);
+                    REQUIRE(std::isfinite(y));
+                    peak = std::max(peak, std::abs(y));
+                }
+                INFO("drive=" << drive << " cab=" << cabOn << " freq=" << freq << " peak=" << peak);
+                REQUIRE(peak < 1.0f);
+            }
+        }
+    }
+
+    // fast bypass path preserves exact 128-sample PDC alignment
+    engine.reset();
+    int bypassPeakIdx = -1;
+    for (int n = 0; n < 300; ++n) {
+        const float x = (n == 0) ? 1.0f : 0.0f;
+        const float y = engine.processBypassSample(0, x);
+        if (std::abs(y - 1.0f) < 1e-5f) bypassPeakIdx = n;
+    }
+    REQUIRE(bypassPeakIdx == engine.getLatencySamples());
 }

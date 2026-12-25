@@ -13,7 +13,20 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__)
+    #include <pthread/qos.h>
+#endif
+
 namespace {
+
+bool requestHighPriorityScheduling() noexcept {
+#if defined(__APPLE__)
+    // Pin CLI benchmark to a Performance core to avoid Efficiency-core drift and XNU RT-spin throttling
+    return pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0;
+#else
+    return false;
+#endif
+}
 
 std::vector<float> readMonoFloatWav(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
@@ -73,6 +86,8 @@ int main() {
     constexpr int kWarmupBlocks = 1000;
     constexpr int kMeasureBlocks = 20000;
 
+    const bool hiPrio = requestHighPriorityScheduling();
+
     const std::string root = PROJECT_SOURCE_DIR;
     std::ifstream jsonFile(root + "/assets/weights/tube_gru_h16.json");
     if (!jsonFile.is_open()) {
@@ -82,19 +97,19 @@ int main() {
     const nlohmann::json weights = nlohmann::json::parse(jsonFile);
     const std::vector<float> cabIR = readMonoFloatWav(root + "/assets/irs/cab_4x12_48k.wav");
 
-    // 1. Setup full stereo Hybrid Engine
+    // setup full stereo Hybrid Engine
     dsp::HybridNeuralEngine engine;
     engine.loadPyTorchWeights(weights);
     engine.prepare(kSampleRate, cabIR);
 
-    // 2. Setup isolated stereo Neural GRU Core for per-stage breakdown
+    // setup isolated stereo Neural GRU Core for per-stage breakdown
     std::array<dsp::NeuralTubeChannel, 2> gruOnly;
     for (auto& ch : gruOnly) {
         ch.prepare(kSampleRate);
         ch.loadPyTorchWeights(weights);
     }
 
-    // Generate deterministic input block
+    // generate deterministic input block
     std::array<float, kBlockSize> srcL{}, srcR{}, bufL{}, bufR{};
     for (std::size_t n = 0; n < kBlockSize; ++n) {
         srcL[n] = 0.5f * std::sin(2.0f * 3.14159265f * 220.0f * static_cast<float>(n) / 48000.0f);
@@ -104,7 +119,7 @@ int main() {
     dsp::rt::ScopedNoDenormals noDenormals;
     volatile float sink = 0.0f; // Prevents -O3 from optimizing away the audio loop
 
-    // Benchmark A: Isolated Stereo Neural GRU (XSIMD)
+    // Benchmark A: Isolated Stereo Neural GRU
     std::vector<double> gruTimes;
     gruTimes.reserve(kMeasureBlocks);
     for (int b = 0; b < kWarmupBlocks + kMeasureBlocks; ++b) {
@@ -122,7 +137,7 @@ int main() {
         }
     }
 
-    // Benchmark B: Full Stereo Hybrid Engine (EQ + XSIMD GRU + DC Blocker + 40 ms FFT Convolver)
+    // Benchmark B: Full Stereo Hybrid Engine
     std::vector<double> fullTimes;
     fullTimes.reserve(kMeasureBlocks);
     for (int b = 0; b < kWarmupBlocks + kMeasureBlocks; ++b) {
@@ -139,6 +154,7 @@ int main() {
 
     std::cout << "=== NeuralTube Hybrid Real-Time Benchmark ===\n"
               << "Config   : Stereo | 48 kHz | 128-sample blocks | IR = " << cabIR.size() << " samples\n"
+              << "Sched    : " << (hiPrio ? "macOS QOS_CLASS_USER_INTERACTIVE" : "Standard OS thread") << "\n"
               << "Deadline : " << std::fixed << std::setprecision(2) << kDeadlineUs << " us\n"
               << "Checksum : " << sink << "\n\n";
 
