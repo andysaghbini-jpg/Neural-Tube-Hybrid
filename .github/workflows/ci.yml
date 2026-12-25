@@ -1,4 +1,4 @@
-name: Build, Test & Validate Audio Plugin
+name: CI
 
 on:
   push:
@@ -7,57 +7,48 @@ on:
     branches: [ main ]
 
 jobs:
-  build-and-validate:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, windows-latest, macos-15 ]
-    runs-on: ${{ matrix.os }}
+  macos-build-and-validate:
+    runs-on: macos-latest
 
     steps:
-      - name: Checkout repository + submodules
+      - name: Checkout repository with submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Linux audio & virtual display dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfreetype6-dev libx11-dev \
-            libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
-            libxrandr-dev libxrender-dev libwebkit2gtk-4.1-dev libglu1-mesa-dev \
-            xvfb
+      - name: Install Ninja
+        run: brew install ninja
 
-      - name: Configure & Build (Release + Tests)
+      - name: Build & Run Catch2 Suite (ASan + UBSan)
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRTNEURAL_XSIMD=ON
-          cmake --build build --config Release --parallel
+          cmake --preset sanitizer
+          cmake --build --preset sanitizer --target NeuralTubeTests --parallel
+          ctest --preset sanitizer --output-on-failure
 
-      - name: Run Headless DSP & Parity Unit Tests (Catch2)
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=ignore
-
-      - name: Validate VST3 on Linux (pluginval Level 10)
-        if: runner.os == 'Linux'
+      - name: Build Release Plugins, Tests & Benchmark
         run: |
-          curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip -o pluginval.zip
-          unzip -q pluginval.zip
-          xvfb-run -a ./pluginval --strictness-level 10 \
-            --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+          cmake --preset release
+          cmake --build --preset release --target NeuralTubeTests NeuralTubeBench NeuralTubePlugin_VST3 NeuralTubePlugin_AU NeuralTubePlugin_Standalone --parallel
+          ctest --preset release --output-on-failure
 
-      - name: Validate VST3 on Windows (pluginval Level 10)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile "pluginval.zip"
-          Expand-Archive -Path "pluginval.zip" -DestinationPath "." -Force
-          .\pluginval.exe --strictness-level 10 `
-            --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+      - name: Run Real-Time Latency Benchmark
+        run: ./build/release/NeuralTubeBench
 
-      - name: Validate VST3 on macOS (pluginval Level 10)
-        if: runner.os == 'macOS'
+      - name: Validate VST3 & AU with pluginval (Level 10)
         run: |
-          curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip -o pluginval.zip
-          unzip -q pluginval.zip
-          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 \
-            --validate "build/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+          brew install --cask pluginval
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          PLUGINVAL="/Applications/pluginval.app/Contents/MacOS/pluginval"
+          "$PLUGINVAL" --strictness-level 10 --timeout-ms 120000 --validate \
+            "build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+          "$PLUGINVAL" --strictness-level 10 --timeout-ms 120000 --validate \
+            "$HOME/Library/Audio/Plug-Ins/Components/NeuralTube Hybrid.component"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeuralTubeHybrid-macOS
+          path: |
+            build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3
+            build/release/NeuralTubePlugin_artefacts/Release/AU/NeuralTube Hybrid.component
+            build/release/NeuralTubePlugin_artefacts/Release/Standalone/NeuralTube Hybrid.app

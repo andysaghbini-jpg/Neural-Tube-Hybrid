@@ -70,6 +70,13 @@
       }
     },
     {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "sanitizer",
       "configurePreset": "sanitizer",
       "output": {

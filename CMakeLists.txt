@@ -9,11 +9,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Required so static libs (RTNeural, BinaryData) link into shared .vst3 on Linux
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Skip auto-copying into system folders on CI or Windows (avoids permission errors)
-if(WIN32 OR DEFINED ENV{CI})
-    set(SHOULD_COPY_PLUGIN FALSE)
-else()
+# Auto-install only optimized Release plugins on macOS so Debug/Sanitizer builds never
+# overwrite DAW plugins with unoptimized binaries (and Linux/Windows avoid permission errors)
+if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
     set(SHOULD_COPY_PLUGIN TRUE)
+else()
+    set(SHOULD_COPY_PLUGIN FALSE)
 endif()
 
 # Gate AU format strictly to macOS
@@ -39,15 +40,14 @@ target_link_libraries(NeuralTubeDSP INTERFACE RTNeural)
 
 # Main VST3 / AU / Standalone Plugin Target
 juce_add_plugin(NeuralTubePlugin
-    COMPANY_NAME "YourAudioLab"
+    COMPANY_NAME "The Cotton Candy Universe"
+    BUNDLE_ID "com.thecottoncandyuniverse.neuraltubehybrid"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD TRUE
     PLUGIN_MANUFACTURER_CODE YLab
     PLUGIN_CODE NTub
-    FORMATS AU VST3 Standalone
     PRODUCT_NAME "NeuralTube Hybrid"
     COPY_PLUGIN_AFTER_BUILD ${SHOULD_COPY_PLUGIN}
     FORMATS ${PLUGIN_FORMATS}
@@ -69,20 +69,40 @@ target_compile_definitions(NeuralTubePlugin PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0
 )
 
-# Embed trained weights & cabinet IR into the binary once generated
+# Embed trained weights, cabinet IR, and OFL UI fonts into the binary
 set(ASSET_WEIGHTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/weights/tube_gru_h16.json")
 set(ASSET_IR      "${CMAKE_CURRENT_SOURCE_DIR}/assets/irs/cab_4x12_48k.wav")
+set(ASSET_FONTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Michroma-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/IBMPlexMono-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/IBMPlexMono-Bold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Jost-Medium.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Jost-SemiBold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/ShareTechMono-Regular.ttf"
+)
 
+set(BINARY_ASSET_SOURCES)
 if(EXISTS "${ASSET_WEIGHTS}" AND EXISTS "${ASSET_IR}")
-    juce_add_binary_data(NeuralTubeAssets
-        SOURCES
-            "${ASSET_WEIGHTS}"
-            "${ASSET_IR}"
-    )
-    # Required for linking static BinaryData into shared .vst3 on Linux CI
+    list(APPEND BINARY_ASSET_SOURCES "${ASSET_WEIGHTS}" "${ASSET_IR}")
+    target_compile_definitions(NeuralTubePlugin PRIVATE HAS_EMBEDDED_ASSETS=1)
+endif()
+
+set(ALL_FONTS_PRESENT TRUE)
+foreach(FONT_PATH IN LISTS ASSET_FONTS)
+    if(NOT EXISTS "${FONT_PATH}")
+        set(ALL_FONTS_PRESENT FALSE)
+    endif()
+endforeach()
+
+if(ALL_FONTS_PRESENT)
+    list(APPEND BINARY_ASSET_SOURCES ${ASSET_FONTS})
+    target_compile_definitions(NeuralTubePlugin PRIVATE HAS_EMBEDDED_FONTS=1)
+endif()
+
+if(BINARY_ASSET_SOURCES)
+    juce_add_binary_data(NeuralTubeAssets SOURCES ${BINARY_ASSET_SOURCES})
     set_target_properties(NeuralTubeAssets PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
     target_link_libraries(NeuralTubePlugin PRIVATE NeuralTubeAssets)
-    target_compile_definitions(NeuralTubePlugin PRIVATE HAS_EMBEDDED_ASSETS=1)
 endif()
 
 target_link_libraries(NeuralTubePlugin
