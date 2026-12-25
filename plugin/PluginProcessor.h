@@ -44,6 +44,7 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void loadEmbeddedAssets();
+    [[nodiscard]] std::vector<float> buildResampledCabinetIR(double targetSampleRate) const;
 
     std::atomic<float>* driveAtomic_  = nullptr;
     std::atomic<float>* mixAtomic_    = nullptr;
@@ -52,9 +53,12 @@ private:
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> driveSmoother_;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoother_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cabMixSmoother_;
 
     dsp::HybridNeuralEngine engine_;
     std::vector<float> cabinetIR_{ 1.0f };
+    double cabinetIRSampleRate_ = 48000.0;
+    bool wasFullyBypassed_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NeuralTubeProcessor)
 };

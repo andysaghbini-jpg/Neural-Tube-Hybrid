@@ -38,8 +38,10 @@ private:
 class BiquadFilter {
 public:
     void setHighShelf(double fs, float freqHz, float gainDb, float q = 0.707f) noexcept {
+        const float safeFs = static_cast<float>(std::max(fs, 1000.0));
+        const float clampedFreq = std::clamp(freqHz, 20.0f, safeFs * 0.45f);
         const float A = std::pow(10.0f, gainDb / 40.0f);
-        const float w0 = 2.0f * std::numbers::pi_v<float> * freqHz / static_cast<float>(fs);
+        const float w0 = 2.0f * std::numbers::pi_v<float> * clampedFreq / safeFs;
         const float cosW0 = std::cos(w0);
         const float alpha = std::sin(w0) / (2.0f * q);
         const float twoSqrtAAlpha = 2.0f * std::sqrt(A) * alpha;
@@ -138,7 +140,10 @@ private:
 // Zero-dependency, allocation-free Radix-2 FFT (precomputes twiddles in prepare)
 class Radix2FFT {
 public:
-    using Complex = std::complex<float>;
+    struct Complex {
+        float re = 0.0f;
+        float im = 0.0f;
+    };
 
     void prepare(std::size_t fftSize) {
         size_ = fftSize;
@@ -162,28 +167,42 @@ public:
     }
 
     void transform(std::vector<Complex>& data, bool inverse) const noexcept {
+        Complex* d = data.data();
+        const std::size_t* br = bitRev_.data();
+        const Complex* twTable = twiddlesFwd_.data();
+
         for (std::size_t i = 0; i < size_; ++i) {
-            if (i < bitRev_[i]) std::swap(data[i], data[bitRev_[i]]);
+            const std::size_t j = br[i];
+            if (i < j) std::swap(d[i], d[j]);
         }
+
+        const float invSign = inverse ? -1.0f : 1.0f;
 
         for (std::size_t len = 2; len <= size_; len <<= 1U) {
             const std::size_t halfLen = len >> 1U;
             const std::size_t step = size_ / len;
             for (std::size_t i = 0; i < size_; i += len) {
                 for (std::size_t j = 0; j < halfLen; ++j) {
-                    const Complex tw = twiddlesFwd_[j * step];
-                    const Complex w = inverse ? std::conj(tw) : tw;
-                    const Complex u = data[i + j];
-                    const Complex v = data[i + j + halfLen] * w;
-                    data[i + j] = u + v;
-                    data[i + j + halfLen] = u - v;
+                    const Complex tw = twTable[j * step];
+                    const float wr = tw.re;
+                    const float wi = tw.im * invSign;
+                    const Complex u = d[i + j];
+                    const Complex x = d[i + j + halfLen];
+                    // Explicit real/imag mul avoids slow IEEE Annex G __mulsc3 calls
+                    const float vr = x.re * wr - x.im * wi;
+                    const float vi = x.re * wi + x.im * wr;
+                    d[i + j]           = { u.re + vr, u.im + vi };
+                    d[i + j + halfLen] = { u.re - vr, u.im - vi };
                 }
             }
         }
 
         if (inverse) {
             const float invN = 1.0f / static_cast<float>(size_);
-            for (auto& c : data) c *= invN;
+            for (std::size_t i = 0; i < size_; ++i) {
+                d[i].re *= invN;
+                d[i].im *= invN;
+            }
         }
     }
 
@@ -193,12 +212,12 @@ private:
     std::vector<Complex> twiddlesFwd_;
 };
 
-// uniform partitionned fft convolver
+// Uniform partitioned FFT convolver with contiguous flat spectral buffers
 class PartitionedConvolver {
 public:
-    using Complex = std::complex<float>;
+    using Complex = Radix2FFT::Complex;
 
-    // pre-allocates all buffers off the audio thread
+    // Pre-allocates all buffers off the audio thread
     void prepare(std::size_t blockSize, const std::vector<float>& impulseResponse) {
         blockSize_ = std::bit_ceil(std::max<std::size_t>(1, blockSize));
         fftSize_ = blockSize_ * 2;
@@ -210,10 +229,10 @@ public:
                                             : impulseResponse;
         numPartitions_ = (safeIR.size() + blockSize_ - 1) / blockSize_;
 
-        irPartitions_.assign(numPartitions_, std::vector<Complex>(numBins_, { 0.0f, 0.0f }));
-        fdl_.assign(numPartitions_, std::vector<Complex>(numBins_, { 0.0f, 0.0f }));
-        accumSpectrum_.assign(numBins_, { 0.0f, 0.0f });
-        fftScratch_.assign(fftSize_, { 0.0f, 0.0f });
+        irPartitions_.assign(numPartitions_ * numBins_, Complex{ 0.0f, 0.0f });
+        fdl_.assign(numPartitions_ * numBins_, Complex{ 0.0f, 0.0f });
+        accumSpectrum_.assign(numBins_, Complex{ 0.0f, 0.0f });
+        fftScratch_.assign(fftSize_, Complex{ 0.0f, 0.0f });
         timeBuf_.assign(fftSize_, 0.0f);
         overlapTail_.assign(blockSize_, 0.0f);
         inFifo_.assign(blockSize_, 0.0f);
@@ -225,14 +244,14 @@ public:
             const std::size_t start = p * blockSize_;
             const std::size_t count = std::min(blockSize_, safeIR.size() - start);
             std::copy_n(safeIR.data() + start, count, timeBuf_.data());
-            computeRealFFT(timeBuf_, irPartitions_[p]);
+            computeRealFFT(timeBuf_.data(), irPartitions_.data() + p * numBins_);
         }
 
         reset();
     }
 
     void reset() noexcept {
-        for (auto& slot : fdl_) std::fill(slot.begin(), slot.end(), Complex{ 0.0f, 0.0f });
+        std::fill(fdl_.begin(), fdl_.end(), Complex{ 0.0f, 0.0f });
         std::fill(overlapTail_.begin(), overlapTail_.end(), 0.0f);
         std::fill(inFifo_.begin(), inFifo_.end(), 0.0f);
         std::fill(outFifo_.begin(), outFifo_.end(), 0.0f);
@@ -240,7 +259,7 @@ public:
         fifoPos_ = 0;
     }
 
-    // decouples irregular DAW buffer sizes from fixed blockSize_ (latency = blockSize_)
+    // Decouples irregular DAW buffer sizes from fixed blockSize_ (latency = blockSize_)
     [[nodiscard]] inline float processSample(float x) noexcept {
         const float y = outFifo_[fifoPos_];
         inFifo_[fifoPos_] = x;
@@ -258,22 +277,28 @@ public:
         std::copy_n(audioBlock, blockSize_, timeBuf_.data());
         std::fill(timeBuf_.begin() + static_cast<std::ptrdiff_t>(blockSize_), timeBuf_.end(), 0.0f);
 
-        computeRealFFT(timeBuf_, fdl_[fdlWritePos_]);
+        Complex* fdlCurr = fdl_.data() + fdlWritePos_ * numBins_;
+        computeRealFFT(timeBuf_.data(), fdlCurr);
 
-        std::fill(accumSpectrum_.begin(), accumSpectrum_.end(), Complex{ 0.0f, 0.0f });
+        Complex* acc = accumSpectrum_.data();
+        std::fill_n(acc, numBins_, Complex{ 0.0f, 0.0f });
+
         for (std::size_t p = 0; p < numPartitions_; ++p) {
             const std::size_t fdlIdx = (fdlWritePos_ + numPartitions_ - p) % numPartitions_;
-            const auto& X = fdl_[fdlIdx];
-            const auto& H = irPartitions_[p];
+            const Complex* X = fdl_.data() + fdlIdx * numBins_;
+            const Complex* H = irPartitions_.data() + p * numBins_;
             for (std::size_t k = 0; k < numBins_; ++k) {
-                accumSpectrum_[k] += X[k] * H[k];
+                acc[k].re += X[k].re * H[k].re - X[k].im * H[k].im;
+                acc[k].im += X[k].re * H[k].im + X[k].im * H[k].re;
             }
         }
 
-        computeRealIFFT(accumSpectrum_, timeBuf_);
+        computeRealIFFT(acc, timeBuf_.data());
+        float* overlap = overlapTail_.data();
+        const float* timeOut = timeBuf_.data();
         for (std::size_t n = 0; n < blockSize_; ++n) {
-            audioBlock[n] = timeBuf_[n] + overlapTail_[n];
-            overlapTail_[n] = timeBuf_[n + blockSize_];
+            audioBlock[n] = timeOut[n] + overlap[n];
+            overlap[n] = timeOut[n + blockSize_];
         }
 
         fdlWritePos_ = (fdlWritePos_ + 1) % numPartitions_;
@@ -282,25 +307,27 @@ public:
     [[nodiscard]] std::size_t getLatencySamples() const noexcept { return blockSize_; }
 
 private:
-    void computeRealFFT(const std::vector<float>& in, std::vector<Complex>& out) noexcept {
+    void computeRealFFT(const float* in, Complex* out) noexcept {
+        Complex* scratch = fftScratch_.data();
         for (std::size_t i = 0; i < fftSize_; ++i) {
-            fftScratch_[i] = Complex{ in[i], 0.0f };
+            scratch[i] = Complex{ in[i], 0.0f };
         }
         fft_.transform(fftScratch_, false);
-        std::copy_n(fftScratch_.data(), numBins_, out.data());
+        std::copy_n(scratch, numBins_, out);
     }
 
-    void computeRealIFFT(const std::vector<Complex>& in, std::vector<float>& out) noexcept {
-        fftScratch_[0] = in[0];
+    void computeRealIFFT(const Complex* in, float* out) noexcept {
+        Complex* scratch = fftScratch_.data();
+        scratch[0] = in[0];
         for (std::size_t k = 1; k < numBins_ - 1; ++k) {
-            fftScratch_[k] = in[k];
-            fftScratch_[fftSize_ - k] = std::conj(in[k]);
+            scratch[k] = in[k];
+            scratch[fftSize_ - k] = Complex{ in[k].re, -in[k].im };
         }
-        fftScratch_[numBins_ - 1] = in[numBins_ - 1];
+        scratch[numBins_ - 1] = in[numBins_ - 1];
 
         fft_.transform(fftScratch_, true);
         for (std::size_t i = 0; i < fftSize_; ++i) {
-            out[i] = fftScratch_[i].real();
+            out[i] = scratch[i].re;
         }
     }
 
@@ -312,8 +339,8 @@ private:
     std::size_t fdlWritePos_ = 0;
     std::size_t fifoPos_ = 0;
 
-    std::vector<std::vector<Complex>> irPartitions_;
-    std::vector<std::vector<Complex>> fdl_;
+    std::vector<Complex> irPartitions_;
+    std::vector<Complex> fdl_;
     std::vector<Complex> accumSpectrum_;
     std::vector<Complex> fftScratch_;
     std::vector<float> timeBuf_;
@@ -346,7 +373,7 @@ private:
     std::size_t writePos_ = 0;
 };
 
-// full stereo hybrid engine
+// Full stereo hybrid engine with gain-staged neural drive, unity cab IR, and anti-overload ceiling
 class HybridNeuralEngine {
 public:
     static constexpr std::size_t kPartitionSize = 128;
@@ -368,6 +395,9 @@ public:
             convolver_[ch].prepare(partitionSize_, cabinetIR);
             dryDelay_[ch].prepare(partitionSize_);
             cabBypassDelay_[ch].prepare(partitionSize_);
+            cachedDrive_[ch] = -1.0f;
+            cachedPreGain_[ch] = 1.0f;
+            cachedPostGain_[ch] = 1.0f;
         }
     }
 
@@ -382,32 +412,77 @@ public:
         }
     }
 
-    // per-sample entry point used by PluginProcessor
+    // Resets only the wet path (used when re-engaging from full bypass)
+    void resetWetPath() noexcept {
+        for (std::size_t ch = 0; ch < 2; ++ch) {
+            preEQ_[ch].reset();
+            tubeCore_[ch].reset();
+            dcBlocker_[ch].reset();
+            convolver_[ch].reset();
+            cabBypassDelay_[ch].reset();
+        }
+    }
+
+    // Zero-overhead bypass path preserving exact 128-sample PDC alignment
+    [[nodiscard]] inline float processBypassSample(int channel, float x) noexcept {
+        if (!std::isfinite(x)) x = 0.0f;
+        const std::size_t ch = static_cast<std::size_t>(std::clamp(channel, 0, 1));
+        return dryDelay_[ch].process(x);
+    }
+
+    // Per-sample entry point with smooth cabinet crossfade (cabMix in [0, 1])
     [[nodiscard]] inline float processSample(int channel, float x, float drive,
-                                             float mix, bool cabEnabled) noexcept {
+                                             float mix, float cabMix) noexcept {
         if (!std::isfinite(x)) x = 0.0f;
 
         const std::size_t ch = static_cast<std::size_t>(std::clamp(channel, 0, 1));
+        const float clampedDrive = std::clamp(drive, 0.0f, 1.0f);
+        const float clampedMix   = std::clamp(mix, 0.0f, 1.0f);
+        const float clampedCab   = std::clamp(cabMix, 0.0f, 1.0f);
+
+        // Cache exponential drive taper & auto-makeup gain when drive is steady
+        if (clampedDrive != cachedDrive_[ch]) {
+            cachedDrive_[ch] = clampedDrive;
+            // Smooth musical drive sweep: 0.36x (-8.9 dB clean) -> 1.08x -> 3.24x (+10.2 dB saturated)
+            cachedPreGain_[ch] = 0.36f * std::exp(2.19722458f * clampedDrive);
+            // Auto-makeup keeps perceived loudness consistent across DRIVE 0%..100%
+            cachedPostGain_[ch] = 0.56f + 0.44f * std::exp(-3.6f * clampedDrive);
+        }
+
         const float eq = preEQ_[ch].process(x);
-        const float tube = dcBlocker_[ch].process(tubeCore_[ch].processSample(eq, drive));
+        // Keep input within the GRU's trained operating range so the residual skip never explodes
+        // (smooth C-infinity algebraic soft saturation using hardware fsqrt instead of libm tanh)
+        constexpr float kPreSoftLimit = 0.72f;
+        const float uPre = (cachedPreGain_[ch] * eq) * (1.0f / kPreSoftLimit);
+        const float driven = kPreSoftLimit * (uPre / std::sqrt(1.0f + uPre * uPre));
+        const float tubeRaw = tubeCore_[ch].processSample(driven, clampedDrive);
+        const float tube = dcBlocker_[ch].process(tubeRaw * cachedPostGain_[ch]);
 
         const float cabOut = convolver_[ch].processSample(tube);
         const float bypassOut = cabBypassDelay_[ch].process(tube);
-        const float wet = cabEnabled ? cabOut : bypassOut;
+        const float wetRaw = bypassOut + clampedCab * (cabOut - bypassOut);
+        const float wet = softCeiling(wetRaw);
 
         const float alignedDry = dryDelay_[ch].process(x);
-        return (1.0f - mix) * alignedDry + mix * wet;
+        return alignedDry + clampedMix * (wet - alignedDry);
     }
 
-    // block helper that uses FIFO backed processSample
+    // Backwards-compatible bool overload
+    [[nodiscard]] inline float processSample(int channel, float x, float drive,
+                                             float mix, bool cabEnabled) noexcept {
+        return processSample(channel, x, drive, mix, cabEnabled ? 1.0f : 0.0f);
+    }
+
+    // Block helper (channel-outer for optimal L1 cache & NEON register reuse)
     void processStereoBlock(float* left, float* right, std::size_t numSamples,
                             float driveKnob, float mix = 1.0f, bool cabEnabled = true) noexcept {
+        const float cabMix = cabEnabled ? 1.0f : 0.0f;
         float* channels[2] = { left, right };
         for (std::size_t ch = 0; ch < 2; ++ch) {
             if (channels[ch] == nullptr) continue;
+            float* buf = channels[ch];
             for (std::size_t n = 0; n < numSamples; ++n) {
-                channels[ch][n] = processSample(static_cast<int>(ch), channels[ch][n],
-                                                driveKnob, mix, cabEnabled);
+                buf[n] = processSample(static_cast<int>(ch), buf[n], driveKnob, mix, cabMix);
             }
         }
     }
@@ -417,6 +492,17 @@ public:
     }
 
 private:
+    // Transparent C1 soft output ceiling: linear 1:1 up to -1.4 dBFS (0.85), asymptotes at -0.18 dBFS (0.98)
+    [[nodiscard]] static inline float softCeiling(float y) noexcept {
+        if (!std::isfinite(y)) return 0.0f;
+        constexpr float kThresh = 0.85f;
+        constexpr float kHeadroom = 0.13f;
+        const float a = std::abs(y);
+        if (a <= kThresh) return y;
+        const float limited = kThresh + kHeadroom * std::tanh((a - kThresh) * (1.0f / kHeadroom));
+        return std::copysign(limited, y);
+    }
+
     std::size_t partitionSize_ = kPartitionSize;
     std::array<BiquadFilter, 2> preEQ_;
     std::array<NeuralTubeChannel, 2> tubeCore_;
@@ -424,6 +510,9 @@ private:
     std::array<PartitionedConvolver, 2> convolver_;
     std::array<FixedDelayLine, 2> dryDelay_;
     std::array<FixedDelayLine, 2> cabBypassDelay_;
+    std::array<float, 2> cachedDrive_{ -1.0f, -1.0f };
+    std::array<float, 2> cachedPreGain_{ 1.0f, 1.0f };
+    std::array<float, 2> cachedPostGain_{ 1.0f, 1.0f };
 };
 
 } // namespace dsp

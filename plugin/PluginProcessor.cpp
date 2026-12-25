@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
+#include <cmath>
 
 #ifdef HAS_EMBEDDED_ASSETS
     #include "BinaryData.h"
@@ -18,6 +20,7 @@ NeuralTubeProcessor::NeuralTubeProcessor()
     activeAtomic_ = apvts.getRawParameterValue("active");
 
     loadEmbeddedAssets();
+    engine_.prepare(48000.0, cabinetIR_);
     setLatencySamples(engine_.getLatencySamples());
 }
 
@@ -36,13 +39,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout NeuralTubeProcessor::createP
 
 void NeuralTubeProcessor::loadEmbeddedAssets() {
 #ifdef HAS_EMBEDDED_ASSETS
-    // parse embedded PyTorch GRU weights from BinaryData
+    // Parse embedded PyTorch GRU weights from BinaryData
     const std::string jsonStr(BinaryData::tube_gru_h16_json,
                               static_cast<std::size_t>(BinaryData::tube_gru_h16_jsonSize));
     auto parsedJson = nlohmann::json::parse(jsonStr);
     engine_.loadPyTorchWeights(parsedJson);
 
-    // decode embedded 48 kHz mono cabinet IR WAV
+    // Decode embedded 48 kHz mono cabinet IR WAV
     juce::WavAudioFormat wavFormat;
     auto memStream = std::make_unique<juce::MemoryInputStream>(
         BinaryData::cab_4x12_48k_wav,
@@ -58,8 +61,37 @@ void NeuralTubeProcessor::loadEmbeddedAssets() {
         reader->read(&irBuffer, 0, numSamples, 0, true, false);
         const float* ptr = irBuffer.getReadPointer(0);
         cabinetIR_.assign(ptr, ptr + numSamples);
+        cabinetIRSampleRate_ = (reader->sampleRate > 0.0) ? reader->sampleRate : 48000.0;
     }
 #endif
+}
+
+std::vector<float> NeuralTubeProcessor::buildResampledCabinetIR(double targetSampleRate) const {
+    if (cabinetIR_.size() <= 1 || targetSampleRate <= 0.0
+        || std::abs(targetSampleRate - cabinetIRSampleRate_) <= 1.0)
+    {
+        return cabinetIR_;
+    }
+
+    const double ratio = cabinetIRSampleRate_ / targetSampleRate; // source samples per output sample
+    const auto outLen = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::lround(static_cast<double>(cabinetIR_.size()) / ratio)));
+
+    // Zero-pad tail so Lagrange interpolator never reads out of bounds
+    std::vector<float> paddedIn(cabinetIR_.size() + 8, 0.0f);
+    std::copy(cabinetIR_.begin(), cabinetIR_.end(), paddedIn.begin());
+
+    std::vector<float> out(outLen, 0.0f);
+    juce::LagrangeInterpolator interp;
+    interp.reset();
+    interp.process(ratio, paddedIn.data(), out.data(), static_cast<int>(outLen));
+
+    // Scale amplitude by sourceSR / targetSR to preserve unity frequency-domain convolution gain
+    const float gainScale = static_cast<float>(ratio);
+    for (float& s : out) {
+        s *= gainScale;
+    }
+    return out;
 }
 
 bool NeuralTubeProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -73,17 +105,24 @@ bool NeuralTubeProcessor::isBusesLayoutSupported(const BusesLayout& layouts) con
 }
 
 void NeuralTubeProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-    reportedSampleRate.store(sampleRate, std::memory_order_relaxed);
+    const double safeSR = (sampleRate > 0.0) ? sampleRate : 48000.0;
+
+    reportedSampleRate.store(safeSR, std::memory_order_relaxed);
     reportedBlockSize.store(samplesPerBlock, std::memory_order_relaxed);
 
-    driveSmoother_.reset(sampleRate, 0.015);
-    mixSmoother_.reset(sampleRate, 0.015);
+    driveSmoother_.reset(safeSR, 0.015);
+    mixSmoother_.reset(safeSR, 0.015);
+    cabMixSmoother_.reset(safeSR, 0.015);
+
     driveSmoother_.setCurrentAndTargetValue(driveAtomic_->load(std::memory_order_relaxed));
-
     const bool isActive = activeAtomic_->load(std::memory_order_relaxed) >= 0.5f;
+    const bool cabOn    = cabAtomic_->load(std::memory_order_relaxed) >= 0.5f;
     mixSmoother_.setCurrentAndTargetValue(isActive ? mixAtomic_->load(std::memory_order_relaxed) : 0.0f);
+    cabMixSmoother_.setCurrentAndTargetValue(cabOn ? 1.0f : 0.0f);
+    wasFullyBypassed_ = !isActive;
 
-    engine_.prepare(sampleRate, cabinetIR_);
+    const auto preparedIR = buildResampledCabinetIR(safeSR);
+    engine_.prepare(safeSR, preparedIR);
     setLatencySamples(engine_.getLatencySamples());
 }
 
@@ -94,6 +133,10 @@ void NeuralTubeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     const int numChannels = std::min(buffer.getNumChannels(), 2);
     if (numSamples == 0 || numChannels == 0) return;
 
+    for (int ch = numChannels; ch < buffer.getNumChannels(); ++ch) {
+        buffer.clear(ch, 0, numSamples);
+    }
+
     reportedBlockSize.store(numSamples, std::memory_order_relaxed);
 
     const bool isActive   = activeAtomic_->load(std::memory_order_relaxed) >= 0.5f;
@@ -101,21 +144,83 @@ void NeuralTubeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
 
     driveSmoother_.setTargetValue(driveAtomic_->load(std::memory_order_relaxed));
     mixSmoother_.setTargetValue(isActive ? mixAtomic_->load(std::memory_order_relaxed) : 0.0f);
+    cabMixSmoother_.setTargetValue(cabEnabled ? 1.0f : 0.0f);
+
+    float* chPtrs[2] = {
+        buffer.getWritePointer(0),
+        (numChannels > 1) ? buffer.getWritePointer(1) : nullptr
+    };
 
     float blockPeak = 0.0f;
 
-    for (int n = 0; n < numSamples; ++n) {
-        const float drive = driveSmoother_.getNextValue();
-        const float mix   = mixSmoother_.getNextValue();
+    // Fast path when fully bypassed: exact 128-sample PDC dry pass-through with near-zero CPU
+    if (!isActive && !mixSmoother_.isSmoothing()) {
+        driveSmoother_.skip(numSamples);
+        cabMixSmoother_.skip(numSamples);
+        wasFullyBypassed_ = true;
 
         for (int ch = 0; ch < numChannels; ++ch) {
-            float* data = buffer.getWritePointer(ch);
-            data[n] = engine_.processSample(ch, data[n], drive, mix, cabEnabled);
-            blockPeak = std::max(blockPeak, std::abs(data[n]));
+            float* data = chPtrs[ch];
+            for (int n = 0; n < numSamples; ++n) {
+                const float y = engine_.processBypassSample(ch, data[n]);
+                data[n] = y;
+                blockPeak = std::max(blockPeak, std::abs(y));
+            }
+        }
+    } else {
+        if (wasFullyBypassed_) {
+            engine_.resetWetPath();
+            wasFullyBypassed_ = false;
+        }
+
+        const bool anySmoothing = driveSmoother_.isSmoothing()
+                               || mixSmoother_.isSmoothing()
+                               || cabMixSmoother_.isSmoothing();
+
+        if (!anySmoothing) {
+            // Steady-state channel-outer fast path (keeps GRU state hot in L1 / NEON registers)
+            const float drive  = driveSmoother_.getCurrentValue();
+            const float mix    = mixSmoother_.getCurrentValue();
+            const float cabMix = cabMixSmoother_.getCurrentValue();
+
+            for (int ch = 0; ch < numChannels; ++ch) {
+                float* data = chPtrs[ch];
+                for (int n = 0; n < numSamples; ++n) {
+                    const float y = engine_.processSample(ch, data[n], drive, mix, cabMix);
+                    data[n] = y;
+                    blockPeak = std::max(blockPeak, std::abs(y));
+                }
+            }
+        } else {
+            // Chunked channel-outer smoothing path (zero heap allocation, cache-friendly)
+            constexpr int kChunkSize = 64;
+            std::array<float, kChunkSize> driveChunk{};
+            std::array<float, kChunkSize> mixChunk{};
+            std::array<float, kChunkSize> cabChunk{};
+
+            for (int offset = 0; offset < numSamples; offset += kChunkSize) {
+                const int len = std::min(kChunkSize, numSamples - offset);
+                for (int i = 0; i < len; ++i) {
+                    driveChunk[static_cast<std::size_t>(i)] = driveSmoother_.getNextValue();
+                    mixChunk[static_cast<std::size_t>(i)]   = mixSmoother_.getNextValue();
+                    cabChunk[static_cast<std::size_t>(i)]   = cabMixSmoother_.getNextValue();
+                }
+
+                for (int ch = 0; ch < numChannels; ++ch) {
+                    float* data = chPtrs[ch] + offset;
+                    for (int i = 0; i < len; ++i) {
+                        const auto idx = static_cast<std::size_t>(i);
+                        const float y = engine_.processSample(
+                            ch, data[i], driveChunk[idx], mixChunk[idx], cabChunk[idx]);
+                        data[i] = y;
+                        blockPeak = std::max(blockPeak, std::abs(y));
+                    }
+                }
+            }
         }
     }
 
-    // tmemetry push to UI
+    // Telemetry push to UI (lock-free, wait-free)
     (void) outputMeterQueue.tryPush(blockPeak);
     (void) scopeQueue.pushBlock(buffer.getReadPointer(0), static_cast<std::size_t>(numSamples));
 }
