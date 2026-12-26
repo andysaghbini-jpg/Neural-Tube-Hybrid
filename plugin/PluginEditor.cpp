@@ -7,6 +7,10 @@
     #include <CoreFoundation/CoreFoundation.h>
 #endif
 
+#ifdef HAS_EMBEDDED_ICON
+    #include "BinaryData.h"
+#endif
+
 namespace {
 constexpr float kHeaderH      = 68.0f;
 constexpr float kFooterH      = 52.0f;
@@ -582,6 +586,20 @@ NeuralTubeEditor::~NeuralTubeEditor() {
 
 void NeuralTubeEditor::resized() {
     canvas_.setBounds(0, 0, kDesignWidth, kDesignHeight);
+}
+
+void NeuralTubeEditor::parentHierarchyChanged() {
+#if defined(__linux__) && defined(HAS_EMBEDDED_ICON)
+    if (processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
+        if (auto* win = findParentComponentOfClass<juce::DocumentWindow>()) {
+            auto icon = juce::ImageCache::getFromMemory(
+                BinaryData::app_icon_128_png, BinaryData::app_icon_128_pngSize);
+            if (icon.isValid()) {
+                win->setIcon(icon);
+            }
+        }
+    }
+#endif
 }
 
 bool NeuralTubeEditor::isReducedMotionEnabled() noexcept {

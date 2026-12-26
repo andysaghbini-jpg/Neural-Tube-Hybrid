@@ -11,6 +11,7 @@ public:
     ~NeuralTubeEditor() override;
 
     void resized() override;
+    void parentHierarchyChanged() override;
 
 private:
     class VintageCanvas final : public juce::Component {

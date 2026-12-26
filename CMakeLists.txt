@@ -57,10 +57,16 @@ if(MSVC)
     target_compile_options(NeuralTubeDSP INTERFACE /utf-8 /bigobj)
 endif()
 
+# Cross-platform app icon assets (macOS .icns / Windows .ico / Linux window icon)
+set(ASSET_ICON_BIG   "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/app_icon_1024.png")
+set(ASSET_ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/app_icon_128.png")
+
 # Main VST3 / AU / Standalone Plugin Target
 juce_add_plugin(NeuralTubePlugin
     COMPANY_NAME "The Cotton Candy Universe"
     BUNDLE_ID "com.thecottoncandyuniverse.neuraltubehybrid"
+    ICON_BIG "${ASSET_ICON_BIG}"
+    ICON_SMALL "${ASSET_ICON_SMALL}"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     IS_MIDI_EFFECT FALSE
@@ -116,6 +122,11 @@ endforeach()
 if(ALL_FONTS_PRESENT)
     list(APPEND BINARY_ASSET_SOURCES ${ASSET_FONTS})
     target_compile_definitions(NeuralTubePlugin PRIVATE HAS_EMBEDDED_FONTS=1)
+endif()
+
+if(EXISTS "${ASSET_ICON_SMALL}")
+    list(APPEND BINARY_ASSET_SOURCES "${ASSET_ICON_SMALL}")
+    target_compile_definitions(NeuralTubePlugin PRIVATE HAS_EMBEDDED_ICON=1)
 endif()
 
 if(BINARY_ASSET_SOURCES)
