@@ -5,7 +5,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <complex>
 #include <cstddef>
 #include <numbers>
 #include <vector>
@@ -120,8 +119,10 @@ public:
     }
 
     [[nodiscard]] inline float processSample(float x, float driveKnob) noexcept {
-        // align 4-float input vector on 16-byte boundary for direct SIMD register load
-        alignas(16) float u[4] = {
+        // Align and pad input vector to RTNEURAL_DEFAULT_ALIGNMENT for direct SIMD register load
+        constexpr std::size_t kAlignedInputElems =
+            std::max<std::size_t>(4, static_cast<std::size_t>(RTNEURAL_DEFAULT_ALIGNMENT) / sizeof(float));
+        alignas(RTNEURAL_DEFAULT_ALIGNMENT) float u[kAlignedInputElems] = {
             x,
             driveKnob,
             envFast_.process(x),

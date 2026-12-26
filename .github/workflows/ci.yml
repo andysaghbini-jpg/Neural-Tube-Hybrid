@@ -7,8 +7,19 @@ on:
     branches: [ main ]
 
 jobs:
-  macos-build-and-validate:
-    runs-on: macos-latest
+  build-and-validate:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (AU + VST3 + Standalone)
+            os: macos-latest
+          - name: Linux (VST3 + Standalone)
+            os: ubuntu-latest
+          - name: Windows (VST3 + Standalone)
+            os: windows-latest
 
     steps:
       - name: Checkout repository with submodules
@@ -16,25 +27,78 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Ninja
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
         run: brew install ninja
 
+      - name: Install Linux audio, GUI & Xvfb dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config \
+            libasound2-dev libjack-jackd2-dev \
+            libfreetype-dev libfontconfig1-dev \
+            libx11-dev libx11-xcb1 libxcb-cursor0 \
+            libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libxi-dev \
+            libgl1 libglu1-mesa-dev mesa-common-dev \
+            xvfb unzip curl
+
+      - name: Setup MSVC Developer Environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ensure Ninja is available (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          ninja --version
+
       - name: Build & Run Catch2 Suite (ASan + UBSan)
+        if: runner.os != 'Windows'
         run: |
           cmake --preset sanitizer
           cmake --build --preset sanitizer --target NeuralTubeTests --parallel
           ctest --preset sanitizer --output-on-failure
 
-      - name: Build Release Plugins, Tests & Benchmark
+      - name: Build & Test Release (macOS)
+        if: runner.os == 'macOS'
         run: |
           cmake --preset release
           cmake --build --preset release --target NeuralTubeTests NeuralTubeBench NeuralTubePlugin_VST3 NeuralTubePlugin_AU NeuralTubePlugin_Standalone --parallel
           ctest --preset release --output-on-failure
+          ./build/release/NeuralTubeBench
 
-      - name: Run Real-Time Latency Benchmark
-        run: ./build/release/NeuralTubeBench
+      - name: Build & Test Release (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target NeuralTubeTests NeuralTubeBench NeuralTubePlugin_VST3 NeuralTubePlugin_Standalone --parallel
+          ctest --preset release --output-on-failure
+          ./build/release/NeuralTubeBench
 
-      - name: Validate VST3 & AU with pluginval (Level 10)
+      - name: Build & Test Release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CC: cl
+          CXX: cl
+        run: |
+          cmake --preset release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset release --target NeuralTubeTests NeuralTubeBench NeuralTubePlugin_VST3 NeuralTubePlugin_Standalone --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --preset release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\release\NeuralTubeBench.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate VST3 & AU with pluginval (macOS, Level 10)
+        if: runner.os == 'macOS'
         run: |
           brew install --cask pluginval
           killall -9 AudioComponentRegistrar 2>/dev/null || true
@@ -44,7 +108,30 @@ jobs:
           "$PLUGINVAL" --strictness-level 10 --timeout-ms 120000 --validate \
             "$HOME/Library/Audio/Plug-Ins/Components/NeuralTube Hybrid.component"
 
-      - name: Upload Release Artifacts
+      - name: Validate VST3 with pluginval (Linux, Level 10)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip -o pluginval.zip
+          unzip -qo pluginval.zip -d pluginval_bin
+          PLUGINVAL="$(find pluginval_bin -name pluginval -type f | head -n 1)"
+          chmod +x "$PLUGINVAL"
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" \
+            "$PLUGINVAL" --strictness-level 10 --timeout-ms 120000 --validate \
+            "build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+
+      - name: Validate VST3 with pluginval (Windows, Level 10)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile "pluginval.zip"
+          Expand-Archive -Path "pluginval.zip" -DestinationPath "pluginval_bin" -Force
+          $pluginval = (Get-ChildItem -Path "pluginval_bin" -Filter "pluginval.exe" -Recurse | Select-Object -First 1).FullName
+          & $pluginval --strictness-level 10 --timeout-ms 120000 --validate `
+            "build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Release Artifacts (macOS)
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: NeuralTubeHybrid-macOS
@@ -52,3 +139,21 @@ jobs:
             build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3
             build/release/NeuralTubePlugin_artefacts/Release/AU/NeuralTube Hybrid.component
             build/release/NeuralTubePlugin_artefacts/Release/Standalone/NeuralTube Hybrid.app
+
+      - name: Upload Release Artifacts (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeuralTubeHybrid-Linux
+          path: |
+            build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3
+            build/release/NeuralTubePlugin_artefacts/Release/Standalone/NeuralTube Hybrid
+
+      - name: Upload Release Artifacts (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeuralTubeHybrid-Windows
+          path: |
+            build/release/NeuralTubePlugin_artefacts/Release/VST3/NeuralTube Hybrid.vst3
+            build/release/NeuralTubePlugin_artefacts/Release/Standalone/NeuralTube Hybrid.exe

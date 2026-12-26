@@ -2,6 +2,7 @@
 #include "PluginProcessor.h"
 #include "VintageLookAndFeel.h"
 #include <array>
+#include <string>
 #include <vector>
 
 class NeuralTubeEditor final : public juce::AudioProcessorEditor, private juce::Timer {

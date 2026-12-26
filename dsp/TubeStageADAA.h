@@ -67,7 +67,7 @@ private:
 
     [[nodiscard]] static inline float computeAntiderivative(float u) noexcept {
         const float absU = std::abs(u);
-        return absU + std::log1pf(std::exp(-2.0f * absU)) - kLn2;
+        return absU + std::log1p(std::exp(-2.0f * absU)) - kLn2;
     }
 
     float drive_ = 2.0f;

@@ -37,6 +37,12 @@ target_include_directories(NeuralTubeDSP INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/dsp
 )
 target_link_libraries(NeuralTubeDSP INTERFACE RTNeural)
+if(WIN32)
+    target_compile_definitions(NeuralTubeDSP INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(MSVC)
+    target_compile_options(NeuralTubeDSP INTERFACE /utf-8 /bigobj)
+endif()
 
 # Main VST3 / AU / Standalone Plugin Target
 juce_add_plugin(NeuralTubePlugin

@@ -144,8 +144,8 @@ public:
             constexpr float kBodyHalf = 100.0f; // covers knurl radius 92 + 3px stroke + margin
             g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality);
             g.drawImage(knobBodyCache_,
-                        cx - kBodyHalf, cy - kBodyHalf, kBodyHalf * 2.0f, kBodyHalf * 2.0f,
-                        0, 0, knobBodyCache_.getWidth(), knobBodyCache_.getHeight());
+                        juce::Rectangle<float>(cx - kBodyHalf, cy - kBodyHalf,
+                                               kBodyHalf * 2.0f, kBodyHalf * 2.0f));
         }
 
         // cream pointer

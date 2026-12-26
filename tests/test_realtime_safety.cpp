@@ -2,6 +2,7 @@
 #include "HybridNeuralEngine.h"
 #include "LockFreeSPSCQueue.h"
 #include "TubeStageADAA.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>

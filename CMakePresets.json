@@ -39,6 +39,11 @@
       "displayName": "Sanitizer (ASan + UBSan Memory Checks)",
       "inherits": "base",
       "binaryDir": "${sourceDir}/build/sanitizer",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
@@ -58,7 +63,12 @@
     },
     {
       "name": "sanitizer",
-      "configurePreset": "sanitizer"
+      "configurePreset": "sanitizer",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
     }
   ],
   "testPresets": [
@@ -79,6 +89,11 @@
     {
       "name": "sanitizer",
       "configurePreset": "sanitizer",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
       "output": {
         "outputOnFailure": true
       }

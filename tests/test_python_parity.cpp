@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "HybridNeuralEngine.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>

@@ -141,7 +141,6 @@ void NeuralTubeEditor::VintageCanvas::buildStaticOverlay() {
     g.fillRect(0.0f, 0.0f, 1400.0f, kHeaderH);
     g.fillRect(0.0f, 780.0f - kFooterH, 1400.0f, kFooterH);
 
-    // Top & bottom 15% soft vertical rain fades (algebraically identical to per-glyph edgeFade)
     const float fadeBand = kMainH * 0.15f;
     {
         juce::ColourGradient topFade(
@@ -162,7 +161,7 @@ void NeuralTubeEditor::VintageCanvas::buildStaticOverlay() {
     // Radial clear zones over dials & labels
     drawClearZones(g);
 
-    // Vertical hairline paper texture (Porter-Duff SrcOver onto overlay preserves exact blend over rain)
+    // Vertical hairline paper texture
     if (hairlineTile_.isValid()) {
         g.setTiledImageFill(hairlineTile_, 0, 0, 1.0f);
         g.fillRect(0.0f, 0.0f, 1400.0f, 780.0f);
@@ -282,17 +281,15 @@ void NeuralTubeEditor::VintageCanvas::drawDigitalRain(juce::Graphics& g) const {
     for (const auto& col : rainCols_) {
         if (!col.stripImage.isValid()) continue;
         const float dstX = col.x - kRainStripW * 0.5f;
-        const int srcW = col.stripImage.getWidth();
-        const int srcH = col.stripImage.getHeight();
 
         // Tile two seamless slices of the pre-rendered vertical glyph strip (0 drawText calls!)
         const float y1 = kMainY + col.phasePx;
         if (y1 < kMainY + kMainH) {
-            g.drawImage(col.stripImage, dstX, y1, kRainStripW, loopHeightPx, 0, 0, srcW, srcH);
+            g.drawImage(col.stripImage, juce::Rectangle<float>(dstX, y1, kRainStripW, loopHeightPx));
         }
         const float y2 = y1 - loopHeightPx;
         if (y2 + loopHeightPx > kMainY) {
-            g.drawImage(col.stripImage, dstX, y2, kRainStripW, loopHeightPx, 0, 0, srcW, srcH);
+            g.drawImage(col.stripImage, juce::Rectangle<float>(dstX, y2, kRainStripW, loopHeightPx));
         }
     }
 
@@ -536,7 +533,7 @@ void NeuralTubeEditor::VintageCanvas::resized() {
     cabToggle_.setBounds(cabX, kToggleY, kCabW, kToggleH);
     bypassToggle_.setBounds(bypassX, kToggleY, kBypassW, kToggleH);
 
-    // main row: drive => 300 px · scope => 590 px · mix => 300 px, side padding => 60 px
+    // main row: drive => 300 px | scope => 590 px | mix => 300 px, side padding => 60 px
     // Vertically centered in main area, y = 68..728, centerY = 398
     // knob column height = 300 + 6 + 26 + 4 + 36 + 4 + 18 = 394 -> dialTop = 398 - 197 = 201
     constexpr int kDialTop = 201;

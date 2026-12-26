@@ -1,14 +1,17 @@
 #pragma once
-#include <atomic>
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <algorithm>
+#include <type_traits>
 
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
     #include <immintrin.h>
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    #include <float.h>
 #endif
 
 namespace dsp::rt {
@@ -19,20 +22,27 @@ public:
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
         oldMxcsr_ = _mm_getcsr();
         _mm_setcsr(oldMxcsr_ | 0x8040U); // Bit 15 = FTZ (0x8000), Bit 6 = DAZ (0x0040)
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__) && !defined(_MSC_VER)
         std::uint64_t fpcr = 0;
         asm volatile("mrs %0, fpcr" : "=r"(fpcr));
         oldFpcr_ = fpcr;
         fpcr |= (1ULL << 24U); // Bit 24 = FZ
         asm volatile("msr fpcr, %0" : : "r"(fpcr));
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+        unsigned int current = 0;
+        _controlfp_s(&oldFpCtrl_, 0, 0);
+        _controlfp_s(&current, _DN_FLUSH, _MCW_DN);
 #endif
     }
 
     ~ScopedNoDenormals() noexcept {
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
         _mm_setcsr(oldMxcsr_);
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__) && !defined(_MSC_VER)
         asm volatile("msr fpcr, %0" : : "r"(oldFpcr_));
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+        unsigned int current = 0;
+        _controlfp_s(&current, oldFpCtrl_, _MCW_DN);
 #endif
     }
 
@@ -42,8 +52,10 @@ public:
 private:
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
     unsigned int oldMxcsr_ = 0;
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__) && !defined(_MSC_VER)
     std::uint64_t oldFpcr_ = 0;
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    unsigned int oldFpCtrl_ = 0;
 #endif
 };
 
