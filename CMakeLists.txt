@@ -24,6 +24,19 @@ if(APPLE)
 endif()
 
 # Configure RTNeural to use XSIMD (ARM NEON on Apple Silicon / SSE-AVX on x86)
+# Match RTNEURAL_USE_AVX when the compiler already targets AVX (e.g. GCC x86-64-v3)
+# so RTNEURAL_DEFAULT_ALIGNMENT (32B) matches xsimd's 256-bit batch alignment
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+#if !defined(__AVX__)
+#error no avx
+#endif
+int main() { return 0; }
+" COMPILER_DEFAULTS_TO_AVX)
+if(COMPILER_DEFAULTS_TO_AVX)
+    set(RTNEURAL_USE_AVX ON CACHE BOOL "Compiler targets AVX; enable 32-byte alignment" FORCE)
+endif()
+
 set(RTNEURAL_XSIMD ON CACHE BOOL "Use XSIMD backend" FORCE)
 set(RTNEURAL_EIGEN OFF CACHE BOOL "Disable Eigen backend" FORCE)
 set(RTNEURAL_STL   OFF CACHE BOOL "Disable STL backend" FORCE)

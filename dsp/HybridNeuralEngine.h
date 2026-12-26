@@ -119,10 +119,17 @@ public:
     }
 
     [[nodiscard]] inline float processSample(float x, float driveKnob) noexcept {
-        // Align and pad input vector to RTNEURAL_DEFAULT_ALIGNMENT for direct SIMD register load
+        // Align and pad input vector to the active SIMD register width (e.g. 16B NEON/SSE, 32B AVX, 64B AVX-512)
+#if RTNEURAL_USE_XSIMD
+        constexpr std::size_t kSimdWidth = xsimd::simd_type<float>::size;
+        constexpr std::size_t kInputAlign = alignof(xsimd::simd_type<float>);
         constexpr std::size_t kAlignedInputElems =
-            std::max<std::size_t>(4, static_cast<std::size_t>(RTNEURAL_DEFAULT_ALIGNMENT) / sizeof(float));
-        alignas(RTNEURAL_DEFAULT_ALIGNMENT) float u[kAlignedInputElems] = {
+            ((4 + kSimdWidth - 1) / kSimdWidth) * kSimdWidth;
+#else
+        constexpr std::size_t kInputAlign = RTNEURAL_DEFAULT_ALIGNMENT;
+        constexpr std::size_t kAlignedInputElems = 4;
+#endif
+        alignas(kInputAlign) float u[kAlignedInputElems] = {
             x,
             driveKnob,
             envFast_.process(x),
